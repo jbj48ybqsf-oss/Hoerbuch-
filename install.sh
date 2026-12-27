@@ -74,6 +74,7 @@ ANDROID_DIR = "Audiobooks"
 AUDIO_EXT = (".mp3", ".m4a", ".m4b", ".aac", ".ogg", ".opus", ".flac", ".wav")
 MIN_FREE = 4 * 1024 ** 3
 IDLE_OFF = 45 * 60
+LOW_BATTERY = 30         # darunter beginnt ohne Ladekabel keine neue CD
 # Hersteller-Kennungen, um ein Handy zu erkennen, das nur lädt
 PHONE_VENDORS = {"04e8", "18d1", "2717", "12d1", "22b8", "0fce", "2a70", "22d9", "2e04",
                  "0421", "1004", "0bb4", "2ae5", "339b", "2d95", "1bbb", "0e8d"}
@@ -657,7 +658,8 @@ class Station(threading.Thread):
         self.last_active = time.time()
         if self.view["screen"] != "wait":
             self.show("wait", cd=True)
-        if ok:
+        level = battery()
+        if ok and (level is None or level >= LOW_BATTERY):
             self.process()
         else:
             self.check_idle()
@@ -862,6 +864,25 @@ class Station(threading.Thread):
         raise Problem("Das Handy nimmt die Dateien nicht an.\nBitte entsperren, neu anstecken\nund die CD nochmal einlegen.")
 
 
+def battery():
+    """Akkustand in Prozent, solange er leerer wird. None am Ladekabel oder ohne Akku."""
+    def rd(d, f):
+        try:
+            with open(os.path.join(d, f)) as fh:
+                return fh.read().strip()
+        except OSError:
+            return ""
+    level = None
+    for d in glob.glob("/sys/class/power_supply/*"):
+        kind = rd(d, "type")
+        if kind in ("Mains", "USB") and rd(d, "online") == "1":
+            return None
+        if kind == "Battery" and rd(d, "scope") != "Device" and rd(d, "status") == "Discharging":
+            cap = rd(d, "capacity")
+            level = max(level or 0, int(cap) if cap.isdigit() else 50)
+    return level
+
+
 def power_off():
     run(["sudo", "-n", "/usr/bin/systemctl", "poweroff"], 20)
 
@@ -921,6 +942,7 @@ def ui(station):
 
     main = tk.Frame(root, bg=BG)
     main.pack(side="left", fill="both", expand=True)
+    warn = tk.Label(main, font=F(27, True), pady=px(14), padx=px(20))
     body = tk.Frame(main, bg=BG)
     body.place(relx=.5, rely=.5, anchor="center", relwidth=.88)
     wrap = int(w * .69 * .86)
@@ -1094,6 +1116,20 @@ def ui(station):
             up.pack(side="left", expand=True, fill="x", padx=(0, px(6)))
             down.pack(side="left", expand=True, fill="x")
 
+    def check_battery():
+        level = battery()
+        if level is None:
+            warn.pack_forget()
+        elif level < LOW_BATTERY:
+            warn.configure(text="Akku fast leer (%d %%)! Bitte Ladekabel anstecken" % level,
+                           bg=RED, fg="white", wraplength=wrap)
+            warn.pack(side="top", fill="x")
+        else:
+            warn.configure(text="Bitte Ladekabel anstecken (Akku %d %%)" % level,
+                           bg=AMBER_BG, fg=AMBER, wraplength=wrap)
+            warn.pack(side="top", fill="x")
+        root.after(3000, check_battery)
+
     def tick():
         v = station.view
         s = (v["phone"], tuple(sorted(v["books"].items())))
@@ -1115,6 +1151,7 @@ def ui(station):
         root.after(200, tick)
 
     tick()
+    check_battery()
     root.mainloop()
 
 
